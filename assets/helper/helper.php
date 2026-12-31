@@ -1,0 +1,124 @@
+<?php
+declare(strict_types=1);
+
+/* ============================================================
+ * Dameosai PMS - Single Central Helper, RBAC & Bootstrap
+ * ============================================================ */
+if (!defined('DAMEOS_PORTAL')) {
+    define('DAMEOS_PORTAL', 'pms');
+}
+if (!defined('DAMEOS_APP_ROOT')) {
+    define('DAMEOS_APP_ROOT', dirname(__DIR__, 2));
+}
+
+$liveRoot    = '/home/sites/31a/f/ff536b85a5';
+$centralRoot = is_file($liveRoot . '/.env') ? $liveRoot : dirname(__DIR__, 3);
+$centralCfg  = $centralRoot . DIRECTORY_SEPARATOR . 'components' . DIRECTORY_SEPARATOR . 'db' . DIRECTORY_SEPARATOR . 'config.php';
+
+if (is_file($centralCfg)) {
+    require_once $centralCfg;
+}
+
+if (session_status() === PHP_SESSION_NONE) {
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path'     => '/',
+        'secure'   => function_exists('dameos_is_https') ? dameos_is_https() : false,
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+    @session_start();
+}
+
+$pms_urls        = function_exists('dameos_config_get') ? (array) dameos_config_get('urls', []) : [];
+$global_settings = function_exists('dameos_load_site_settings') ? dameos_load_site_settings() : [];
+
+if (!function_exists('h')) {
+    function h(?string $v): string { return htmlspecialchars($v ?? '', ENT_QUOTES, 'UTF-8'); }
+}
+
+function pms_log(string $file, string $level, string $event, string $message, array $context = []): void
+{
+    if (function_exists('dameos_write_log')) {
+        dameos_write_log('pms-' . $file, $level, $event, $message, $context);
+    }
+}
+
+function pms_portal_url(string $portal, string $path = ''): string
+{
+    global $pms_urls;
+    $base  = rtrim((string) ($pms_urls[$portal] ?? ''), '/');
+    $clean = ltrim($path, '/');
+    if ($base === '') {
+        return $clean === '' ? '/' : '/' . $clean;
+    }
+    return $clean === '' ? $base . '/' : $base . '/' . $clean;
+}
+
+function pms_current_user(): ?array
+{
+    $uid = (string) ($_SESSION['auth_user_id'] ?? ($_SESSION['user_id'] ?? ''));
+    if ($uid === '') {
+        return null;
+    }
+    try {
+        $stmt = auth_db()->prepare('SELECT * FROM users WHERE id = ? LIMIT 1');
+        $stmt->execute([$uid]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return is_array($row) ? $row : null;
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
+function pms_require_access(): array
+{
+    $user = pms_current_user();
+    if ($user === null) {
+        header('Location: ' . pms_portal_url('auth', 'login'), true, 302);
+        exit;
+    }
+    $role    = (string) ($user['role'] ?? 'user');
+    $allowed = function_exists('dameos_rbac_can_access_portal')
+        ? dameos_rbac_can_access_portal($role, 'pms')
+        : in_array(strtolower($role), ['admin', 'super-admin'], true);
+
+    if (!$allowed) {
+        pms_log('rbac', 'warning', 'access_denied', 'Blocked unauthorized PMS access.', ['user_id' => $user['id'] ?? '', 'role' => $role]);
+        http_response_code(403);
+        exit('403 Forbidden — You do not have permission to access PMS.');
+    }
+    return $user;
+}
+
+function pms_flash(string $type, string $message): void
+{
+    if (function_exists('dameos_flash_set')) {
+        dameos_flash_set($type, $message);
+        return;
+    }
+    $_SESSION['pms_flash'] = ['type' => $type, 'message' => $message];
+}
+
+function pms_render_flash(): string
+{
+    if (function_exists('dameos_render_flash_notice')) {
+        return dameos_render_flash_notice();
+    }
+    $f = $_SESSION['pms_flash'] ?? null;
+    unset($_SESSION['pms_flash']);
+    if (!is_array($f) || empty($f['message'])) {
+        return '';
+    }
+    return '<div class="portal-alert portal-alert-' . h((string) $f['type']) . '">' . h((string) $f['message']) . '</div>';
+}
+
+function pms_count(string $table, string $where = ''): int
+{
+    try {
+        $sql = 'SELECT COUNT(*) FROM `' . preg_replace('/[^a-zA-Z0-9_]/', '', $table) . '`' . ($where !== '' ? ' WHERE ' . $where : '');
+        return (int) pms_db()->query($sql)->fetchColumn();
+    } catch (Throwable $e) {
+        return 0;
+    }
+}
