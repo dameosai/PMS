@@ -70,7 +70,8 @@ function pms_require_access(): array
 {
     $user = pms_current_user();
     if ($user === null) {
-        header('Location: ' . pms_portal_url('auth', 'login'), true, 302);
+        $__curr = ((function_exists('dameos_is_https') && dameos_is_https()) ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? '') . ($_SERVER['REQUEST_URI'] ?? '/');
+        header('Location: ' . pms_portal_url('auth', 'login?redirect=' . rawurlencode($__curr)), true, 302);
         exit;
     }
     $role    = (string) ($user['role'] ?? 'user');
@@ -80,6 +81,10 @@ function pms_require_access(): array
 
     if (!$allowed) {
         pms_log('rbac', 'warning', 'access_denied', 'Blocked unauthorized PMS access.', ['user_id' => $user['id'] ?? '', 'role' => $role]);
+        if (function_exists('dameos_error_page_url')) {
+            header('Location: ' . dameos_error_page_url(403), true, 302);
+            exit;
+        }
         http_response_code(403);
         exit('403 Forbidden — You do not have permission to access PMS.');
     }
